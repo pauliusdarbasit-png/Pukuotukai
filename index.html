@@ -284,7 +284,7 @@ if(error){box.innerHTML='<p class="err">Nepavyko įkelti užklausų: '+esc(error
 if(!mine){const rf=$("rf");if(rf&&data.some(r=>r.status==="accepted"))rf.innerHTML=reviewForm(id)}
 if(!data.length){box.innerHTML=mine?'<h4>Gautos užklausos</h4><p class="meta">Užklausų dar nėra.</p>':"";return}
 const L={pending:"Laukia atsakymo",accepted:"Priimta",declined:"Atmesta"};
-box.innerHTML=`<h4>${mine?"Gautos užklausos":"Jūsų užklausos"}</h4>`+data.map(r=>`<div class="rev"><b>${esc(r.owner_name||"Užsakovas")}</b> · ${esc(r.start_date)} – ${esc(r.end_date)}<br><b>${L[r.status]||esc(r.status)}</b>${r.note?`<br>${esc(r.note)}`:""}${mine&&r.owner_contact?`<br>Kontaktas: ${esc(r.owner_contact)}`:""}${mine&&r.status==="pending"?`<div class="row"><button class="btn ghost" onclick="setStatus('${r.id}','declined','${id}')">Atmesti</button><button class="btn" onclick="setStatus('${r.id}','accepted','${id}')">Priimti</button></div>`:""}</div>`).join("");
+box.innerHTML=`<h4>${mine?"Gautos užklausos":"Jūsų užklausos"}</h4>`+data.map(r=>`<div class="rev"><b>${esc(r.owner_name||"Užsakovas")}</b> · ${esc(r.start_date)} – ${esc(r.end_date)}<br><b>${r.paid?"Apmokėta":(L[r.status]||esc(r.status))}</b>${r.note?`<br>${esc(r.note)}`:""}${!mine&&r.status==="accepted"&&!r.paid?payBtn(r):""}${mine&&r.owner_contact?`<br>Kontaktas: ${esc(r.owner_contact)}`:""}${mine&&r.status==="pending"?`<div class="row"><button class="btn ghost" onclick="setStatus('${r.id}','declined','${id}')">Atmesti</button><button class="btn" onclick="setStatus('${r.id}','accepted','${id}')">Priimti</button></div>`:""}</div>`).join("");
 }
 async function setStatus(bid,status,sid){
 const {error}=await sb.from("bookings").update({status}).eq("id",bid);
@@ -301,7 +301,7 @@ const {data,error}=await sb.from("bookings").select("*").order("created_at",{asc
 if(error){$("dlg").innerHTML='<h3 style="margin:0">Mano užsakymai</h3><p class="err">Nepavyko įkelti: '+esc(error.message)+'</p><div class="row"><button class="btn ghost" onclick="$(\'dlg\').close()">Uždaryti</button></div>';return}
 const L={pending:"Laukia atsakymo",accepted:"Priimta",declined:"Atmesta"};
 const nm=id=>{const s=sitters.find(x=>x.id===id);return s?s.name:"Anketa"};
-const row=(r,inc)=>`<div class="rev"><b>${esc(inc?(r.owner_name||"Užsakovas"):nm(r.sitter_id))}</b> · ${esc(r.start_date)} – ${esc(r.end_date)}<br><b>${L[r.status]||esc(r.status)}</b>${r.note?`<br>${esc(r.note)}`:""}${inc&&r.owner_contact?`<br>Kontaktas: ${esc(r.owner_contact)}`:""}${inc&&r.status==="pending"?`<div class="row"><button class="btn ghost" onclick="setStatus('${r.id}','declined','${r.sitter_id}')">Atmesti</button><button class="btn" onclick="setStatus('${r.id}','accepted','${r.sitter_id}')">Priimti</button></div>`:""}</div>`;
+const row=(r,inc)=>`<div class="rev"><b>${esc(inc?(r.owner_name||"Užsakovas"):nm(r.sitter_id))}</b> · ${esc(r.start_date)} – ${esc(r.end_date)}<br><b>${r.paid?"Apmokėta":(L[r.status]||esc(r.status))}</b>${r.note?`<br>${esc(r.note)}`:""}${!inc&&r.status==="accepted"&&!r.paid?payBtn(r):""}${inc&&r.owner_contact?`<br>Kontaktas: ${esc(r.owner_contact)}`:""}${inc&&r.status==="pending"?`<div class="row"><button class="btn ghost" onclick="setStatus('${r.id}','declined','${r.sitter_id}')">Atmesti</button><button class="btn" onclick="setStatus('${r.id}','accepted','${r.sitter_id}')">Priimti</button></div>`:""}</div>`;
 const out=data.filter(r=>r.owner_id===user.id),inc=data.filter(r=>r.owner_id!==user.id);
 $("dlg").innerHTML=`<h3 style="margin:0">Mano užsakymai</h3>
 <h4>Mano pateiktos užklausos</h4>${out.map(r=>row(r,false)).join("")||'<p class="meta">Dar nieko neužsakėte.</p>'}
@@ -318,6 +318,43 @@ return`<label>Palikti atsiliepimą</label>
 <p class="err" id="rm"></p>
 <div class="row"><button class="btn ghost" onclick="$('dlg').close()">Uždaryti</button><button class="btn" onclick="addRev('${id}')">Pateikti</button></div>`;
 }
+
+// ===== 5c. MOKĖJIMAS (Stripe Checkout per Supabase Edge Function) =====
+// Naršyklė NIEKADA nenusprendžia sumos: ji tik pasako, kurį užsakymą norima apmokėti.
+// Sumą apskaičiuoja serverio funkcija "create-checkout".
+function priceOf(r){
+const x=sitters.find(v=>v.id===r.sitter_id);if(!x)return"";
+const d=Math.round((new Date(r.end_date)-new Date(r.start_date))/86400000)+1;
+return" "+(d*x.price)+" €";
+}
+function payBtn(r){
+return`<div class="row"><button class="btn" onclick="payBooking('${r.id}',this)">Apmokėti${priceOf(r)}</button></div>`;
+}
+async function payBooking(id,btn){
+if(btn){btn.disabled=true;btn.textContent="Palaukite…"}
+const {data,error}=await sb.functions.invoke("create-checkout",{body:{booking_id:id}});
+if(error){
+let m=error.message;
+try{const j=await error.context.json();if(j&&j.error)m=j.error}catch(e){}
+alert("Nepavyko: "+m);
+if(btn){btn.disabled=false;btn.textContent="Apmokėti"}
+return;
+}
+if(data&&data.url){location.href=data.url}   // nukreipiame į Stripe mokėjimo puslapį
+else{alert("Nepavyko gauti mokėjimo nuorodos.");if(btn){btn.disabled=false;btn.textContent="Apmokėti"}}
+}
+// Grįžus iš Stripe (adrese ?apmoketa=1 arba ?atsaukta=1) parodome žinutę
+function checkReturn(){
+const q=location.search;
+if(!/[?&](apmoketa|atsaukta)=1/.test(q))return;
+const ok=/apmoketa=1/.test(q);
+$("dlg").innerHTML=ok
+?'<h3 style="margin-top:0">Ačiū!</h3><p class="meta">Mokėjimas gautas. Būsena atsinaujins per kelias sekundes: atidarykite „Mano užsakymai“.</p><div class="row"><button class="btn" onclick="$(\'dlg\').close()">Gerai</button></div>'
+:'<h3 style="margin-top:0">Mokėjimas atšauktas</h3><p class="meta">Pinigai nenuskaičiuoti. Galite apmokėti vėliau skiltyje „Mano užsakymai“.</p><div class="row"><button class="btn" onclick="$(\'dlg\').close()">Gerai</button></div>';
+showDlg();
+history.replaceState(null,"",location.pathname);   // išvalome ?apmoketa=1 iš adreso
+}
+setTimeout(checkReturn,400);
 
 // ===== 6. NAUJA ANKETA =====
 function openAdd(){
