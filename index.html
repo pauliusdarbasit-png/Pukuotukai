@@ -153,6 +153,7 @@ function openAuth(){
 $("dlg").innerHTML=`<h3 style="margin-top:0">Prisijungimas</h3>
 <label>El. paštas</label><input id="ae" type="email" autocomplete="email">
 <label>Slaptažodis (bent 6 simboliai)</label><input id="ap2" type="password" autocomplete="current-password">
+<p class="meta" style="margin:8px 0 0"><a href="#" onclick="openReset();return false" style="color:var(--accent)">Pamiršau slaptažodį</a></p>
 <p class="err" id="am"></p>
 <div class="row"><button class="btn ghost" onclick="$('dlg').close()">Atšaukti</button><button class="btn ghost" onclick="doAuth('up')">Sukurti paskyrą</button><button class="btn" onclick="doAuth('in')">Prisijungti</button></div>`;
 $("dlg").showModal();
@@ -175,8 +176,48 @@ if(kind==="up"&&!r.data.session){msg.textContent="Paskyra sukurta. Patvirtinkite
 $("dlg").close();
 }
 async function logout(){await sb.auth.signOut()}
+
+// ===== 4b. SLAPTAŽODŽIO ATKŪRIMAS =====
+// 1) žmogus įveda el. paštą -> Supabase išsiunčia laišką su nuoroda
+// 2) nuoroda grąžina į šią svetainę -> parodomas naujo slaptažodžio langas
+function showDlg(){if(!$("dlg").open)$("dlg").showModal()}
+function openReset(){
+$("dlg").innerHTML=`<h3 style="margin-top:0">Slaptažodžio atkūrimas</h3>
+<p class="meta">Įveskite el. paštą, ir išsiųsime nuorodą naujam slaptažodžiui nustatyti.</p>
+<label>El. paštas</label><input id="re" type="email" autocomplete="email">
+<p class="err" id="rem"></p>
+<div class="row"><button class="btn ghost" onclick="$('dlg').close()">Atšaukti</button><button class="btn" onclick="sendReset()">Siųsti nuorodą</button></div>`;
+showDlg();
+}
+async function sendReset(){
+const email=$("re").value.trim(),msg=$("rem");
+if(!email){msg.textContent="Įveskite el. paštą.";return}
+msg.textContent="Palaukite…";
+// redirectTo = kur grįžti paspaudus nuorodą laiške (ši pati svetainė, be # ir ? dalių)
+const redirectTo=location.href.split("#")[0].split("?")[0];
+const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo});
+if(error){msg.textContent="Nepavyko: "+error.message;return}
+// Žinutė tokia pati nepriklausomai nuo to, ar toks paštas yra, kad nebūtų galima išsiaiškinti, kas užsiregistravęs
+msg.textContent="Jei toks el. paštas užregistruotas, išsiuntėme nuorodą. Patikrinkite pašto dėžutę (ir šlamštą).";
+}
+function openNewPassword(){
+$("dlg").innerHTML=`<h3 style="margin-top:0">Naujas slaptažodis</h3>
+<label>Naujas slaptažodis (bent 6 simboliai)</label><input id="np1" type="password" autocomplete="new-password">
+<label>Pakartokite</label><input id="np2" type="password" autocomplete="new-password">
+<p class="err" id="npm"></p>
+<div class="row"><button class="btn" onclick="saveNewPassword()">Išsaugoti</button></div>`;
+showDlg();
+}
+async function saveNewPassword(){
+const a=$("np1").value,b=$("np2").value,msg=$("npm");
+if(a.length<6){msg.textContent="Slaptažodis per trumpas (bent 6 simboliai).";return}
+if(a!==b){msg.textContent="Slaptažodžiai nesutampa.";return}
+const {error}=await sb.auth.updateUser({password:a});
+if(error){msg.textContent="Nepavyko: "+error.message;return}
+$("dlg").innerHTML='<h3 style="margin-top:0">Slaptažodis pakeistas</h3><p class="meta">Dabar galite naudotis svetaine.</p><div class="row"><button class="btn" onclick="$(\'dlg\').close()">Gerai</button></div>';
+}
 // Kai prisijungiama ar atsijungiama, atnaujiname viršutinę juostą
-sb.auth.onAuthStateChange((_e,session)=>{user=session?session.user:null;renderAuth()});
+sb.auth.onAuthStateChange((e,session)=>{user=session?session.user:null;renderAuth();if(e==="PASSWORD_RECOVERY")openNewPassword()});
 
 // ===== 5. PROFILIS IR ATSILIEPIMAI =====
 function openProfile(id){
